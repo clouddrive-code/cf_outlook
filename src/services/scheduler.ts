@@ -45,6 +45,7 @@ class Scheduler {
   private inFlightSet: Set<string> = new Set(); // 正在拉取的账号集合
   private autoRetryCounts: Map<string, number> = new Map(); // 自动补刷计数（防死循环）
   private smallBatchRetrySet: Set<string> = new Set(); // 需小批安全补刷的账号集合
+  private forceDeadCheckIds: Set<string> = new Set();
   private pendingRetryTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private timer: any = null;
   private listeners: Set<() => void> = new Set();
@@ -326,6 +327,10 @@ class Scheduler {
     if (!acc) return;
     this.autoRetryCounts.delete(id);
     this.smallBatchRetrySet.add(id);
+    if (acc.status === 'dead') {
+      await db.accounts.update(id, { status: 'idle', rate_limit_until: undefined });
+      this.forceDeadCheckIds.add(id);
+    }
     if (this.enqueue(id, true)) {
       if (this.activeJobs === 0) {
         this.progressCompleted = 0;
@@ -335,6 +340,37 @@ class Scheduler {
       }
     }
     this.processQueue();
+  }
+
+  public async checkAccounts(ids: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) return 0;
+
+    const accounts = (await db.accounts.bulkGet(uniqueIds))
+      .filter((account): account is OutlookAccount => Boolean(account));
+    const resetAccounts = accounts.filter(account => account.status === 'dead' || account.status === 'rate_limited');
+    if (resetAccounts.length > 0) {
+      await db.accounts.bulkUpdate(resetAccounts.map(account => ({
+        key: account.id,
+        changes: { status: 'idle' as const, rate_limit_until: undefined },
+      })));
+    }
+
+    let enqueued = 0;
+    for (const account of accounts) {
+      this.autoRetryCounts.delete(account.id);
+      if (account.status === 'dead') this.forceDeadCheckIds.add(account.id);
+      if (this.enqueue(account.id, true)) enqueued++;
+    }
+
+    if (enqueued > 0 && this.activeJobs === 0) {
+      this.progressCompleted = 0;
+      this.progressTotal = this.queue.length;
+    } else if (enqueued > 0) {
+      this.progressTotal += enqueued;
+    }
+    if (enqueued > 0) this.processQueue();
+    return enqueued;
   }
 
   public enqueue(accountId: string, highPriority = false): boolean {
@@ -440,6 +476,7 @@ class Scheduler {
           this.activeJobs = Math.max(0, this.activeJobs - batchAccounts.length);
           for (const a of batchAccounts) {
             this.inFlightSet.delete(a.id);
+            this.forceDeadCheckIds.delete(a.id);
           }
           if (this.activeJobs === 0 && this.queue.length === 0 && this.pendingRetryTimers.size === 0) {
             this.progressCompleted = 0;
@@ -468,6 +505,7 @@ class Scheduler {
       this.runDirectAccountJob(account).finally(() => {
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         this.inFlightSet.delete(account.id);
+        this.forceDeadCheckIds.delete(account.id);
         this.progressCompleted++;
         if (this.activeJobs === 0 && this.queue.length === 0) {
           this.progressCompleted = 0;
@@ -503,6 +541,7 @@ class Scheduler {
         {
           account_ids: accountIds,
           access_tokens: accessTokens,
+          retry_dead_ids: accountIds.filter(id => this.forceDeadCheckIds.has(id)),
         },
         async (eventName, payload) => {
           if (eventName === 'account') {

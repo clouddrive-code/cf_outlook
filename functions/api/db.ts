@@ -597,6 +597,37 @@ export async function deleteAccount(db: D1Database, userId: string, accountId: s
   await db.batch(stmts);
 }
 
+export async function deleteAccounts(db: D1Database, userId: string, accountIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(accountIds.map(id => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  await initDatabase(db);
+
+  let deletedCount = 0;
+  for (const idGroup of chunkArray(uniqueIds, MAX_IN_PARAMS * 25)) {
+    const statements: D1PreparedStatement[] = [];
+    for (const ids of chunkArray(idGroup, MAX_IN_PARAMS)) {
+      const placeholders = ids.map(() => '?').join(',');
+      statements.push(
+        db.prepare(`
+          DELETE FROM emails
+          WHERE user_id = ?
+            AND account_email IN (
+              SELECT email FROM accounts WHERE user_id = ? AND id IN (${placeholders})
+            )
+        `).bind(userId, userId, ...ids),
+        db.prepare(`DELETE FROM accounts WHERE user_id = ? AND id IN (${placeholders})`)
+          .bind(userId, ...ids)
+      );
+    }
+
+    const results = await db.batch(statements);
+    for (let i = 1; i < results.length; i += 2) {
+      deletedCount += results[i]?.meta?.changes || 0;
+    }
+  }
+  return deletedCount;
+}
+
 export async function purgeDeadAccounts(db: D1Database, userId: string): Promise<number> {
   await initDatabase(db);
   const results = await db.batch([

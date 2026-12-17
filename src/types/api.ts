@@ -95,6 +95,7 @@ export interface SyncStreamRequest {
   account_ids: string[];
   access_tokens?: Record<string, string>;
   force_full?: boolean;
+  retry_dead_ids?: string[];
 }
 
 export interface SyncStreamAccountEvent {

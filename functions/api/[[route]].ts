@@ -42,6 +42,7 @@ import {
   updateAccountTags,
   commitSyncBatch,
   deleteAccount,
+  deleteAccounts,
   purgeDeadAccounts,
   listEmailsByUser,
   getEmailById,
@@ -413,6 +414,11 @@ export const onRequest: PagesFunction = async (context) => {
 
         const accessTokensMap = body.access_tokens || {};
         const forceFull = Boolean(body.force_full);
+        const retryDeadIds = new Set(
+          Array.isArray(body.retry_dead_ids)
+            ? body.retry_dead_ids.filter((id: unknown): id is string => typeof id === 'string')
+            : []
+        );
 
         // 1 次 D1 批量读取整批账号
         const fetchedAccounts = await getAccountsByIds(db, currentUser.sub, requestedIds);
@@ -425,7 +431,7 @@ export const onRequest: PagesFunction = async (context) => {
         const orderedAccounts: DbAccount[] = [];
         for (const id of requestedIds) {
           const acc = accountById.get(id);
-          if (acc && acc.status !== 'dead') {
+          if (acc && (acc.status !== 'dead' || retryDeadIds.has(acc.id))) {
             orderedAccounts.push(acc);
           }
         }
@@ -613,7 +619,19 @@ export const onRequest: PagesFunction = async (context) => {
         return jsonRes({ success: true, count });
       }
 
-      // 8.5 删除单账号
+      // 8.5 批量删除账号及其关联邮件（仅当前用户）
+      if (path === "/api/accounts/batch-delete" && request.method === "POST") {
+        const body: any = await request.json().catch(() => ({}));
+        const accountIds: string[] = Array.isArray(body.account_ids)
+          ? Array.from(new Set<string>(body.account_ids.filter((id: unknown): id is string => typeof id === 'string').map((id: string) => id.trim()).filter(Boolean)))
+          : [];
+        if (accountIds.length === 0) return errRes("缺少 account_ids 参数", 400);
+
+        const count = await deleteAccounts(db, currentUser.sub, accountIds);
+        return jsonRes({ success: true, deleted_count: count });
+      }
+
+      // 8.6 删除单账号
       const matchDelete = path.match(/^\/api\/accounts\/([^\/]+)$/);
       if (matchDelete && request.method === "DELETE") {
         const accountId = decodeURIComponent(matchDelete[1]);

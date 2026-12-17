@@ -174,8 +174,10 @@
             :accounts="accounts"
             :runningJobs="runningJobs"
             @check-one="handleCheckOne"
+            @check-selected="handleCheckSelected"
             @retry-pending="handleRetryPending"
             @delete="handleDeleteAccount"
+            @delete-selected="handleDeleteSelectedAccounts"
             @tags-updated="handleTagsUpdated"
           />
         </div>
@@ -1113,6 +1115,11 @@ async function handleCheckOne(id: string) {
   await scheduler.checkAccount(id);
 }
 
+async function handleCheckSelected(ids: string[]) {
+  const count = await scheduler.checkAccounts(ids);
+  showToast(count > 0 ? `已开始测试 ${count} 个选中账号` : '所选账号已在队列中或不存在');
+}
+
 async function handleRefreshCurrent() {
   if (selectedAccount.value) {
     isAccountRefreshing.value = true;
@@ -1137,6 +1144,38 @@ async function handleDeleteAccount(id: string) {
   }
   showToast('账号及数据已彻底删除');
   loadData();
+}
+
+async function handleDeleteSelectedAccounts(ids: string[]) {
+  const uniqueIds = Array.from(new Set(ids));
+  const targets = accounts.value.filter(account => uniqueIds.includes(account.id));
+  if (targets.length === 0) return;
+  if (!confirm(`确定彻底删除选中的 ${targets.length} 个账号及其本地邮件数据吗？此操作不可恢复。`)) return;
+
+  try {
+    if (getStoredToken()) {
+      const result = await api.post<{ success: boolean; deleted_count: number }>('/api/accounts/batch-delete', {
+        account_ids: targets.map(account => account.id),
+      });
+      if (!result.success) throw new Error('服务端未能删除所选账号');
+    }
+
+    await db.transaction('rw', db.accounts, db.emails, async () => {
+      await db.accounts.bulkDelete(targets.map(account => account.id));
+      const emailAddresses = Array.from(new Set(targets.map(account => account.email.toLowerCase())));
+      if (emailAddresses.length > 0) {
+        await db.emails.where('account_email').anyOf(emailAddresses).delete();
+      }
+    });
+
+    if (selectedAccount.value && uniqueIds.includes(selectedAccount.value.id)) {
+      selectedAccount.value = null;
+    }
+    showToast(`已删除 ${targets.length} 个账号及其邮件缓存`);
+    await loadData();
+  } catch (error: any) {
+    showToast(`批量删除失败: ${error?.message || error}`);
+  }
 }
 
 async function handlePurgeDead() {

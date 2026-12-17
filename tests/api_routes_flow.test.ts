@@ -189,6 +189,12 @@ async function runApiRoutesTest() {
       const payload = JSON.parse(String(init?.body || '{}'));
       const reqs: any[] = payload.requests || [];
 
+      if (auth.includes('MOCK_DEAD_VALID_TOKEN')) {
+        return new Response(JSON.stringify({
+          responses: reqs.map(r => ({ id: r.id, status: 200, body: { value: [] } })),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+
       // 模拟 beta 账号返回 403（无 Mail.ReadWrite 权限），alpha 返回 200/204
       if (auth.includes('MOCK_BETA_RO_TOKEN')) {
         return new Response(JSON.stringify({
@@ -291,6 +297,27 @@ async function runApiRoutesTest() {
     console.log('✔ [PASS] Empty healthy mailbox is marked status=active (normal).');
     globalThis.fetch = prevFetch;
 
+    // 3.1.2 手动批量测试可明确包含已失效账号
+    const deadAccId = `${userId}_manual_dead@outlook.com`;
+    await saveAccount(d1, {
+      id: deadAccId,
+      user_id: userId,
+      email: 'manual_dead@outlook.com',
+      refresh_token: 'rt_manual_dead',
+      status: 'dead',
+      created_at: Date.now(),
+    });
+    const retryDeadResp = await callRoute(d1, '/api/accounts/sync-stream', 'POST', token, {
+      account_ids: [deadAccId],
+      retry_dead_ids: [deadAccId],
+      access_tokens: { [deadAccId]: 'MOCK_DEAD_VALID_TOKEN_1234567890' },
+    });
+    assert.strictEqual(retryDeadResp.status, 200);
+    const retryDeadText = await retryDeadResp.text();
+    assert(retryDeadText.includes('"email":"manual_dead@outlook.com"'));
+    assert(retryDeadText.includes('"status":"active"'));
+    console.log('✔ [PASS] Explicit manual sync can test a previously dead account.');
+
     // 3.2 一键已读（跨 alpha 成功 + beta 403 权限不足优雅降级）
     const batchReadResp = await callRoute(d1, '/api/emails/batch-read', 'POST', token, {
       filter: { folder: 'inbox' },
@@ -325,6 +352,103 @@ async function runApiRoutesTest() {
     assert.strictEqual(bdJson.affected_count, 2);
     assert.strictEqual(bdJson.remote_sync.succeeded, 2);
     console.log('✔ [PASS] POST /api/emails/batch-delete Graph $batch DELETE & D1 batch delete verified.');
+
+    // 3.4 批量删除账号时清理账号邮件并限制在当前用户范围内
+    const deleteAccA = `${userId}_delete_a@outlook.com`;
+    const deleteAccB = `${userId}_delete_b@outlook.com`;
+    const foreignAcc = 'another_user_delete@outlook.com';
+    await d1.prepare(`
+      INSERT INTO users (id, username, password_hash, role, status, created_at)
+      VALUES (?, ?, ?, 'user', 'active', ?)
+    `).bind('usr_other_user', 'otheruser', '$pbkdf2$100000$00$00', Date.now()).run();
+    await saveAccount(d1, {
+      id: deleteAccA,
+      user_id: userId,
+      email: 'delete_a@outlook.com',
+      refresh_token: 'rt_delete_a',
+      status: 'idle',
+      created_at: Date.now(),
+    });
+    await saveAccount(d1, {
+      id: deleteAccB,
+      user_id: userId,
+      email: 'delete_b@outlook.com',
+      refresh_token: 'rt_delete_b',
+      status: 'idle',
+      created_at: Date.now(),
+    });
+    await saveAccount(d1, {
+      id: foreignAcc,
+      user_id: 'usr_other_user',
+      email: 'delete_foreign@outlook.com',
+      refresh_token: 'rt_delete_foreign',
+      status: 'idle',
+      created_at: Date.now(),
+    });
+    await saveEmails(d1, [
+      {
+        id: 'delete_mail_a',
+        user_id: userId,
+        account_email: 'delete_a@outlook.com',
+        subject: 'Delete A',
+        sender_name: 'Test',
+        sender_address: 'test@example.com',
+        received_at: '2026-12-01T04:00:00Z',
+        body_preview: '',
+        is_junk: 0,
+        is_read: 0,
+      },
+      {
+        id: 'delete_mail_b',
+        user_id: userId,
+        account_email: 'delete_b@outlook.com',
+        subject: 'Delete B',
+        sender_name: 'Test',
+        sender_address: 'test@example.com',
+        received_at: '2026-12-01T04:00:00Z',
+        body_preview: '',
+        is_junk: 0,
+        is_read: 0,
+      },
+      {
+        id: 'delete_mail_foreign',
+        user_id: 'usr_other_user',
+        account_email: 'delete_foreign@outlook.com',
+        subject: 'Keep foreign',
+        sender_name: 'Test',
+        sender_address: 'test@example.com',
+        received_at: '2026-12-01T04:00:00Z',
+        body_preview: '',
+        is_junk: 0,
+        is_read: 0,
+      },
+    ]);
+
+    const accountDeleteResp = await callRoute(d1, '/api/accounts/batch-delete', 'POST', token, {
+      account_ids: [deleteAccA, deleteAccB, foreignAcc],
+    });
+    assert.strictEqual(accountDeleteResp.status, 200);
+    const accountDeleteJson: any = await accountDeleteResp.json();
+    assert.strictEqual(accountDeleteJson.deleted_count, 2);
+    assert.strictEqual(
+      (await d1.prepare('SELECT COUNT(*) AS count FROM emails WHERE user_id = ? AND account_email IN (?, ?)')
+        .bind(userId, 'delete_a@outlook.com', 'delete_b@outlook.com').first()).count,
+      0
+    );
+    assert.strictEqual(
+      (await d1.prepare('SELECT COUNT(*) AS count FROM accounts WHERE id = ? AND user_id = ?')
+        .bind(foreignAcc, 'usr_other_user').first()).count,
+      1
+    );
+    assert.strictEqual(
+      (await d1.prepare('SELECT COUNT(*) AS count FROM emails WHERE id = ?')
+        .bind('delete_mail_foreign').first()).count,
+      1
+    );
+    console.log('✔ [PASS] POST /api/accounts/batch-delete removes selected accounts and emails without crossing user boundaries.');
+
+    const emptyDeleteResp = await callRoute(d1, '/api/accounts/batch-delete', 'POST', token, { account_ids: [] });
+    assert.strictEqual(emptyDeleteResp.status, 400);
   } finally {
     globalThis.fetch = originalFetch;
   }

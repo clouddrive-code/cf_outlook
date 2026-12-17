@@ -181,7 +181,7 @@ test.describe('AccountManager & Sidebar Layout Stability During Sync', () => {
         });
         const trs = Array.from(document.querySelectorAll('table tbody tr')).map(el => {
           const r = el.getBoundingClientRect();
-          const email = el.querySelector('td:nth-child(2) span.font-mono')?.textContent?.trim() || '';
+          const email = el.querySelector('td:nth-child(3) span.font-mono')?.textContent?.trim() || '';
           return {
             email,
             y: Math.round(r.y * 10) / 10,
@@ -294,8 +294,8 @@ test.describe('AccountManager & Sidebar Layout Stability During Sync', () => {
         tagCellWidth: tagCell ? Math.round(tagCell.getBoundingClientRect().width) : 0,
       };
     });
-    expect(tagCheck1920.thCount).toBe(8);
-    expect(tagCheck1920.tdCount).toBe(8);
+    expect(tagCheck1920.thCount).toBe(9);
+    expect(tagCheck1920.tdCount).toBe(9);
     expect(tagCheck1920.aligned).toBe(true);
     expect(tagCheck1920.tagCellWidth).toBeGreaterThanOrEqual(400);
 

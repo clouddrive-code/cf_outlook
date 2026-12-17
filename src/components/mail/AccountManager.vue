@@ -68,6 +68,51 @@
       </div>
     </div>
 
+    <div
+      v-if="filteredList.length > 0"
+      class="px-3 sm:px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-blue-50/60 dark:bg-blue-950/20 flex flex-wrap items-center gap-2 shrink-0"
+      data-testid="account-bulk-toolbar"
+    >
+      <span class="text-xs text-zinc-600 dark:text-zinc-300">
+        已选 {{ selectedAccounts.length }} 个
+      </span>
+      <button
+        type="button"
+        @click="toggleFilteredSelection"
+        class="px-2.5 py-1 text-xs rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+      >
+        {{ allFilteredSelected ? '取消选择筛选结果' : `选择筛选结果 (${filteredList.length})` }}
+      </button>
+      <button
+        type="button"
+        @click="clearSelection"
+        :disabled="selectedAccounts.length === 0"
+        class="px-2.5 py-1 text-xs rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40"
+      >
+        清空选择
+      </button>
+      <span class="flex-1"></span>
+      <button
+        type="button"
+        @click="emitCheckSelected"
+        :disabled="selectedAccounts.length === 0"
+        class="px-2.5 py-1 text-xs rounded bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40"
+        data-testid="check-selected-accounts"
+      >
+        测试选中 ({{ selectedAccounts.length }})
+      </button>
+      <button
+        type="button"
+        @click="emitDeleteSelected"
+        :disabled="selectedAccounts.length === 0 || (runningJobs || 0) > 0"
+        :title="(runningJobs || 0) > 0 ? '同步任务运行期间暂不能批量删除' : '删除所选账号及本地邮件'"
+        class="px-2.5 py-1 text-xs rounded bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
+        data-testid="delete-selected-accounts"
+      >
+        删除选中 ({{ selectedAccounts.length }})
+      </button>
+    </div>
+
     <!-- 列表数据区：手机端卡片视图（md:hidden）+ 桌面端固定列宽表格（hidden md:table） -->
     <div class="flex-1 min-h-0 overflow-auto [scrollbar-gutter:stable]">
       <!-- 手机端账号卡片列表 -->
@@ -79,6 +124,15 @@
         >
           <!-- 第 1 行：状态徽标 + 未读数 + 最后同步时间 -->
           <div class="flex items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-1 text-[10px] text-zinc-500 shrink-0">
+              <input
+                type="checkbox"
+                :checked="selectedIds.has(acc.id)"
+                @change="toggleAccountSelection(acc.id)"
+                :aria-label="`选择 ${acc.email}`"
+              />
+              选择
+            </label>
             <div class="flex items-center gap-1.5 min-w-0">
               <span
                 class="inline-flex items-center justify-center gap-1 w-[82px] h-[22px] px-1.5 rounded-full text-[11px] font-medium border shrink-0"
@@ -168,6 +222,7 @@
       <!-- 桌面端固定列宽表格（邮箱与标签两列自适应均分剩余宽度，既保证宽屏充分展示标签，又保持同步零抖动） -->
       <table class="hidden md:table w-full min-w-[940px] table-fixed text-left text-xs border-collapse">
         <colgroup>
+          <col class="w-[38px]" />
           <col class="w-[98px]" />
           <col />
           <col class="w-[102px]" />
@@ -179,6 +234,15 @@
         </colgroup>
         <thead class="bg-zinc-50 dark:bg-zinc-900/80 text-zinc-500 dark:text-zinc-400 sticky top-0 border-b border-zinc-200 dark:border-zinc-800 backdrop-blur-sm z-10">
           <tr>
+            <th class="py-2.5 px-2">
+              <input
+                type="checkbox"
+                :checked="allPageSelected"
+                @change="togglePageSelection"
+                aria-label="选择当前页账号"
+                title="选择当前页账号"
+              />
+            </th>
             <th class="py-2.5 px-2 font-semibold">状态</th>
             <th class="py-2.5 px-2 font-semibold">邮箱账号</th>
             <th class="py-2.5 px-2 font-semibold">最新验证码</th>
@@ -195,6 +259,14 @@
             :key="acc.id"
             class="hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors group"
           >
+            <td class="py-2.5 px-2">
+              <input
+                type="checkbox"
+                :checked="selectedIds.has(acc.id)"
+                @change="toggleAccountSelection(acc.id)"
+                :aria-label="`选择 ${acc.email}`"
+              />
+            </td>
             <!-- 状态（固定宽高 + 统一 border，防止切换状态时行高/列宽抖动） -->
             <td class="py-2.5 px-2 whitespace-nowrap">
               <span
@@ -527,8 +599,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'check-one', id: string): void;
+  (e: 'check-selected', ids: string[]): void;
   (e: 'retry-pending'): void;
   (e: 'delete', id: string): void;
+  (e: 'delete-selected', ids: string[]): void;
   (e: 'tags-updated', data: { accountId: string; tags: string[] }): void;
 }>();
 
@@ -541,6 +615,16 @@ const statusFilter = ref<string>('all');
 const sortBy = ref<string>('created_desc'); // 默认按导入时间降序
 const copiedEmail = ref<string | null>(null);
 const batchCopied = ref(false);
+const selectedIds = ref(new Set<string>());
+const selectedAccounts = computed(() => props.accounts.filter(account => selectedIds.value.has(account.id)));
+
+watch(
+  () => props.accounts.map(account => account.id),
+  accountIds => {
+    const availableIds = new Set(accountIds);
+    selectedIds.value = new Set(Array.from(selectedIds.value).filter(id => availableIds.has(id)));
+  }
+);
 
 // 分页状态管理 (针对 10,000 级数据极致流畅)
 const pageSize = ref(100);
@@ -669,6 +753,46 @@ const paginatedList = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value;
   return filteredList.value.slice(start, start + pageSize.value);
 });
+
+const allPageSelected = computed(() =>
+  paginatedList.value.length > 0 && paginatedList.value.every(account => selectedIds.value.has(account.id))
+);
+const allFilteredSelected = computed(() =>
+  filteredList.value.length > 0 && filteredList.value.every(account => selectedIds.value.has(account.id))
+);
+
+function toggleAccountSelection(id: string) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = next;
+}
+
+function togglePageSelection() {
+  const next = new Set(selectedIds.value);
+  if (allPageSelected.value) paginatedList.value.forEach(account => next.delete(account.id));
+  else paginatedList.value.forEach(account => next.add(account.id));
+  selectedIds.value = next;
+}
+
+function toggleFilteredSelection() {
+  const next = new Set(selectedIds.value);
+  if (allFilteredSelected.value) filteredList.value.forEach(account => next.delete(account.id));
+  else filteredList.value.forEach(account => next.add(account.id));
+  selectedIds.value = next;
+}
+
+function clearSelection() {
+  selectedIds.value = new Set();
+}
+
+function emitCheckSelected() {
+  if (selectedAccounts.value.length > 0) emit('check-selected', selectedAccounts.value.map(account => account.id));
+}
+
+function emitDeleteSelected() {
+  if (selectedAccounts.value.length > 0) emit('delete-selected', selectedAccounts.value.map(account => account.id));
+}
 
 const pageStart = computed(() => {
   if (filteredList.value.length === 0) return 0;

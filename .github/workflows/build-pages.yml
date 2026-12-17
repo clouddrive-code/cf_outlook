@@ -1,0 +1,39 @@
+
+name: Build Cloudflare Pages ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Cloudflare Pages package
+        run: npm run build:zip
+
+      - name: Upload Pages ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: cf-outlook-pages
+          path: dist.zip
+          if-no-files-found: error
+          retention-days: 30

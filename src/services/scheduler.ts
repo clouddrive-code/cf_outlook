@@ -676,7 +676,12 @@ class Scheduler {
         body: JSON.stringify(payload),
       });
 
-      const data = (await resp.json().catch(() => ({}))) as (MailListResponse & { retry_after?: number; is_dead?: boolean });
+      const data = (await resp.json().catch(() => ({}))) as (MailListResponse & {
+        retry_after?: number;
+        is_dead?: boolean;
+        requires_reauth?: boolean;
+        configuration_error?: boolean;
+      });
 
       if (resp.status === 429 || data.error?.includes('429')) {
         const retrySec = data.retry_after || 30;
@@ -689,10 +694,12 @@ class Scheduler {
       }
 
       if (!resp.ok || !data.success) {
-        const isDead = data.is_dead || /AADSTS50173|AADSTS700082|AADSTS700084|AADSTS700016|invalid_grant|interaction_required/i.test(data.error || '');
+        const isDead = data.is_dead || /AADSTS50173|AADSTS700082|AADSTS700084/i.test(data.error || '');
         await db.accounts.update(account.id, {
           status: isDead ? 'dead' : 'idle',
-          dead_reason: isDead ? (data.error || 'Token expired / revoked') : undefined,
+          dead_reason: isDead || data.requires_reauth || data.configuration_error
+            ? (data.error || 'Refresh token rejected; verify Client ID and reauthorize the mailbox.')
+            : undefined,
           last_checked_at: now,
         });
         return;

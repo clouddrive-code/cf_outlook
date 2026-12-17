@@ -22,20 +22,18 @@ import {
   type AccountSyncPatch
 } from './db';
 
-export const DEFAULT_CLIENT_ID = "9e5f94bc-e8a4-4e73-b8be-63364c29d753"; // Microsoft Authentication Broker
-
-export const FALLBACK_CLIENT_IDS = [
-  DEFAULT_CLIENT_ID,
-  "d3590ed6-52b3-4102-aeff-aad2292ab01c", // Office
-  "27922004-5251-4030-b22d-91ecd9a37ea4", // Outlook
-  "000000004FD94165",                      // Outlook Mobile
-  "aebc6443-996d-45c2-90f0-388ff96faa56", // VS Code
-];
-
 // 优先 .default（继承原 RT 权限含读写），其次 Mail.ReadWrite，再回退 Mail.Read 兼容只读凭据
 export const TOKEN_ENDPOINTS = [
   {
     url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+    scope: "https://graph.microsoft.com/.default offline_access"
+  },
+  {
+    url: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    scope: "https://graph.microsoft.com/.default offline_access"
+  },
+  {
+    url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
     scope: "https://graph.microsoft.com/.default offline_access"
   },
   {
@@ -47,16 +45,17 @@ export const TOKEN_ENDPOINTS = [
     scope: "https://graph.microsoft.com/Mail.Read offline_access openid profile"
   },
   {
-    url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-    scope: "https://graph.microsoft.com/.default offline_access"
-  },
-  {
     url: "https://login.live.com/oauth20_token.srf",
     scope: "https://graph.microsoft.com/.default offline_access"
   }
 ];
 
-const DEAD_REGEX = /AADSTS50173|AADSTS700082|AADSTS700084|AADSTS700016|invalid_grant|interaction_required/i;
+const DEAD_REGEX = /AADSTS50173|AADSTS700082|AADSTS700084/i;
+const CLIENT_CONFIGURATION_REGEX = /invalid_client|AADSTS700016/i;
+
+export function isDeadRefreshTokenError(error: string): boolean {
+  return DEAD_REGEX.test(error);
+}
 
 // Worker Isolate 内存级短期 Access Token 缓存 (不写 D1，上限 500 条 LRU)
 interface CachedAccessToken {
@@ -95,44 +94,28 @@ export function clearCachedToken(accountId: string) {
   isolateTokenCache.delete(accountId);
 }
 
-// 刷新 Token：两阶段智能轮换 + 最大尝试上限
-// 阶段 1：先用主端点 (consumers/.default) 快速扫一遍全部候选 Client ID，避免非默认 Client ID 在预算内根本轮不到
-// 阶段 2：若主端点均未命中，再对首选 Client ID 回退其余端点 (Mail.ReadWrite / Mail.Read / common / live)
+// Client ID 必须来自支持个人 Microsoft 账户的应用注册；不同应用 ID 不能互相代替。
 export async function doRefreshToken(
   refreshToken: string,
   preferredClientId?: string,
-  maxAttempts = 8
+  maxAttempts = TOKEN_ENDPOINTS.length
 ): Promise<RefreshTokenResponse & { attemptsUsed: number }> {
-  const clientIds = [
-    preferredClientId,
-    ...FALLBACK_CLIENT_IDS.filter(id => id !== preferredClientId)
-  ].filter(Boolean) as string[];
-
-  const attemptPlan: Array<{ clientId: string; ep: (typeof TOKEN_ENDPOINTS)[number] }> = [];
-  const primaryEp = TOKEN_ENDPOINTS[0];
-  const fallbackEps = TOKEN_ENDPOINTS.slice(1);
-
-  // 阶段 1：主端点优先遍历所有 Client ID
-  for (const clientId of clientIds) {
-    attemptPlan.push({ clientId, ep: primaryEp });
-  }
-  // 阶段 2：首选 Client ID 回退其余端点
-  if (clientIds.length > 0) {
-    for (const ep of fallbackEps) {
-      attemptPlan.push({ clientId: clientIds[0], ep });
-    }
-  }
-  // 阶段 3：其余 Client ID 回退其余端点
-  for (const clientId of clientIds.slice(1)) {
-    for (const ep of fallbackEps) {
-      attemptPlan.push({ clientId, ep });
-    }
+  const clientId = preferredClientId?.trim();
+  if (!clientId) {
+    return {
+      success: false,
+      error: "Missing Microsoft app Client ID. Configure Cloudflare OUTLOOK_CLIENT_ID with an app registration that supports personal Microsoft accounts, or provide client_id.",
+      is_dead: false,
+      attemptsUsed: 0,
+    };
   }
 
   let lastError: string | null = null;
+  let configurationError: string | null = null;
+  let sawInvalidGrant = false;
   let attemptsUsed = 0;
 
-  for (const { clientId, ep } of attemptPlan) {
+  for (const ep of TOKEN_ENDPOINTS) {
     if (attemptsUsed >= maxAttempts) {
       return { success: false, error: lastError || "Refresh token attempt budget exceeded", is_dead: false, attemptsUsed };
     }
@@ -168,14 +151,31 @@ export async function doRefreshToken(
       }
 
       const errDesc = String(data.error_description || data.error || `HTTP ${resp.status}`);
+      const errorDetails = `${data.error || ""} ${errDesc}`;
       lastError = errDesc;
+      if (/invalid_grant/i.test(errorDetails)) sawInvalidGrant = true;
 
-      // 死号快速判定：立即熔断不浪费后续 subrequest
-      if (DEAD_REGEX.test(errDesc)) {
+      // 应用不支持消费者账户或 Client ID 无效时，切换令牌端点无法修复应用注册配置。
+      if (CLIENT_CONFIGURATION_REGEX.test(errorDetails)) {
         return {
           success: false,
           error: errDesc,
+          is_dead: false,
+          configuration_error: true,
+          attemptsUsed,
+        };
+      }
+
+      if (/AADSTS9002332/i.test(errorDetails)) {
+        configurationError = errDesc;
+      }
+
+      if (isDeadRefreshTokenError(errorDetails)) {
+        return {
+          success: false,
+          error: `${errDesc} Reauthorize this mailbox with an app registration that supports this account type.`,
           is_dead: true,
+          requires_reauth: true,
           attemptsUsed,
         };
       }
@@ -184,7 +184,18 @@ export async function doRefreshToken(
     }
   }
 
-  return { success: false, error: lastError || "Refresh token failed", is_dead: false, attemptsUsed };
+  const error = configurationError || lastError || "Refresh token failed";
+  const requiresReauth = sawInvalidGrant && !configurationError;
+  return {
+    success: false,
+    error: requiresReauth
+      ? `${error} Verify the Client ID matches this refresh token; if it is expired or revoked, reauthorize the mailbox.`
+      : error,
+    is_dead: false,
+    configuration_error: Boolean(configurationError),
+    requires_reauth: requiresReauth,
+    attemptsUsed,
+  };
 }
 
 export async function resolveAccountAccessToken(
@@ -228,7 +239,7 @@ export async function resolveAccountAccessToken(
   const tokenRes = await doRefreshToken(
     account.refresh_token,
     account.client_id,
-    options?.maxRefreshAttempts ?? 4
+    options?.maxRefreshAttempts ?? TOKEN_ENDPOINTS.length
   );
 
   if (!tokenRes.success || !tokenRes.access_token) {
@@ -443,7 +454,7 @@ export async function syncSingleAccount(
 
   let tokenInfo = await resolveAccountAccessToken(account, {
     clientAccessToken: options?.cachedAccessToken,
-    maxRefreshAttempts: options?.maxRefreshAttempts ?? 4,
+    maxRefreshAttempts: options?.maxRefreshAttempts ?? TOKEN_ENDPOINTS.length,
   });
   totalSubrequests += tokenInfo.subrequestsUsed;
 
@@ -488,7 +499,7 @@ export async function syncSingleAccount(
     clearCachedToken(account.id);
     tokenInfo = await resolveAccountAccessToken(account, {
       skipCache: true,
-      maxRefreshAttempts: options?.maxRefreshAttempts ?? 4,
+      maxRefreshAttempts: options?.maxRefreshAttempts ?? TOKEN_ENDPOINTS.length,
     });
     totalSubrequests += tokenInfo.subrequestsUsed;
 
@@ -785,7 +796,7 @@ export async function syncRemoteEmailsAction(
 
     let tokenInfo = await resolveAccountAccessToken(account, {
       clientAccessToken: providedAT,
-      maxRefreshAttempts: Math.min(3, Math.max(1, budget - subrequestsUsed - 1)),
+      maxRefreshAttempts: Math.min(TOKEN_ENDPOINTS.length, Math.max(1, budget - subrequestsUsed - 1)),
     });
     subrequestsUsed += tokenInfo.subrequestsUsed;
 
@@ -868,7 +879,7 @@ export async function syncRemoteEmailsAction(
         clearCachedToken(account.id);
         tokenInfo = await resolveAccountAccessToken(account, {
           skipCache: true,
-          maxRefreshAttempts: Math.min(3, Math.max(1, budget - subrequestsUsed - 1)),
+          maxRefreshAttempts: Math.min(TOKEN_ENDPOINTS.length, Math.max(1, budget - subrequestsUsed - 1)),
         });
         subrequestsUsed += tokenInfo.subrequestsUsed;
         if (tokenInfo.success && tokenInfo.accessToken) {

@@ -56,7 +56,6 @@ import {
 } from './db';
 
 import {
-  DEFAULT_CLIENT_ID,
   doRefreshToken,
   fetchMailMessages,
   syncSingleAccount,
@@ -72,7 +71,9 @@ const SSE_MAX_RESPONSE_BYTES = 1_500_000;
 const SSE_CONCURRENCY = 5;
 const SSE_DB_FLUSH_EVERY = 5;
 
-export const onRequest: PagesFunction = async (context) => {
+type RouteEnv = { OUTLOOK_CLIENT_ID?: string };
+
+export const onRequest: PagesFunction<RouteEnv> = async (context) => {
   const { request, env } = context;
   const url = new URL(request.url);
   const path = url.pathname;
@@ -376,6 +377,13 @@ export const onRequest: PagesFunction = async (context) => {
       if (path === "/api/accounts/import" && request.method === "POST") {
         const body: any = await request.json().catch(() => ({}));
         const accountsToImport: Array<{ email: string; password?: string; refresh_token: string; client_id?: string; tags?: string[] }> = body.accounts || [];
+        const configuredClientId = env.OUTLOOK_CLIENT_ID?.trim();
+        if (accountsToImport.some(item => !item.client_id?.trim() && !configuredClientId)) {
+          return jsonRes({
+            success: false,
+            error: "Configure Cloudflare OUTLOOK_CLIENT_ID with a Microsoft app registration that supports personal Microsoft accounts, or include client_id for each imported account.",
+          }, 400);
+        }
 
         const now = Date.now();
         const records: DbAccount[] = [];
@@ -391,7 +399,7 @@ export const onRequest: PagesFunction = async (context) => {
             email: cleanEmail,
             password: item.password || undefined,
             refresh_token: item.refresh_token.trim(),
-            client_id: item.client_id || DEFAULT_CLIENT_ID,
+            client_id: item.client_id?.trim() || configuredClientId,
             status: 'idle',
             tags: JSON.stringify(item.tags || []),
             created_at: now,
@@ -485,7 +493,7 @@ export const onRequest: PagesFunction = async (context) => {
                   const res = await syncSingleAccount(acc, {
                     cachedAccessToken: accessTokensMap[acc.id] || accessTokensMap[acc.email],
                     forceFull,
-                    maxRefreshAttempts: 5,
+                    maxRefreshAttempts: 6,
                   });
 
                   subrequestsUsed += res.subrequestsUsed;
@@ -851,7 +859,7 @@ export const onRequest: PagesFunction = async (context) => {
       if (!body.refresh_token) {
         return jsonRes({ success: false, error: "Missing refresh_token" }, 400);
       }
-      const res = await doRefreshToken(body.refresh_token, body.client_id);
+      const res = await doRefreshToken(body.refresh_token, body.client_id || env.OUTLOOK_CLIENT_ID);
       return jsonRes(res, res.success ? 200 : 400);
     }
 
@@ -865,7 +873,7 @@ export const onRequest: PagesFunction = async (context) => {
       let usedClientId = body.client_id;
 
       if (!accessToken && body.refresh_token) {
-        const tokenRes = await doRefreshToken(body.refresh_token, body.client_id);
+        const tokenRes = await doRefreshToken(body.refresh_token, body.client_id || env.OUTLOOK_CLIENT_ID);
         if (!tokenRes.success) {
           return jsonRes(tokenRes, 400);
         }

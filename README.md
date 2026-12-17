@@ -81,7 +81,7 @@
 - **一键复制邮箱**：表格行内直配 `📋` 复制图标，操作栏配备独立「复制邮箱」按钮，顶部工具栏提供「复制当前邮箱 (N)」一键导出当前筛选出的全部邮箱列表（以换行符分隔）；
 - **单号即时拉取**：支持点击「同步」对任意单个邮箱发起即时 OAuth 刷新与邮件双箱检测；
 - **复制最新 RT**：支持一键复制当前账号在本地已更新滚动到的最新 Refresh Token；
-- **精准死号标识**：当微软返回 `AADSTS50173`、`AADSTS700082`、`invalid_grant` 等不可逆错误时，精准标红并在提示中展示具体失效原因。
+- **精准失效标识**：仅将明确表示 Refresh Token 已过期/撤销的 `AADSTS50173`、`AADSTS700082`、`AADSTS700084` 标记为失效；`invalid_grant` 等含义不明确的错误不会直接判定邮箱失效。
 
 ### 6. 🔄 智能并发调度与防限流熔断引擎
 - **可自定义轮询周期**：默认 **180 秒（180S）** 自动拉取周期，界面提供数值输入与 `60s` / `180s` / `300s` / `600s` 快捷预设，配置自动持久化至 `localStorage`；
@@ -89,14 +89,9 @@
 - **自适应退避机制**：近期 5 分钟内收到验证码的活跃号进入 15 秒高频监听，连续空箱号自动降频，兼顾时效与资源消耗；
 - **HTTP 429 熔断保护**：自动捕获微软 Graph API 限流响应并提取 `Retry-After`，进入倒计时挂起，冷却结束前自动跳过，避免账号或 IP 被微软风控。
 
-### 7. 🔑 微软官方协议多端点轮换
-- **预置公共 Client ID 轮换**：
-  1. `9e5f94bc-e8a4-4e73-b8be-63364c29d753`（Microsoft Authentication Broker，默认首选）
-  2. `d3590ed6-52b3-4102-aeff-aad2292ab01c`（Microsoft Office）
-  3. `27922004-5251-4030-b22d-91ecd9a37ea4`（Outlook）
-  4. `000000004FD94165`（Outlook Mobile）
-  5. `aebc6443-996d-45c2-90f0-388ff96faa56`（VS Code）
-- **多端点矩阵回退**：自动依次尝试 `login.microsoftonline.com/consumers/oauth2/v2.0/token`、`login.microsoftonline.com/common/oauth2/v2.0/token` 及 `login.live.com/oauth20_token.srf`。
+### 7. 🔑 Microsoft OAuth 刷新
+- OAuth 刷新始终使用凭据对应的 Client ID，不会轮换到其他微软应用；备用令牌端点重试也使用同一个 Client ID。
+- 个人邮箱授权需要已注册且明确支持个人 Microsoft 账户的应用。请在 Cloudflare 配置 `OUTLOOK_CLIENT_ID`（见下方配置说明）；项目不内置或伪造微软应用 ID。
 
 ### 8. 💾 滚动凭据导入导出
 - **智能去重导入**：支持两段式 (`email----rt`)、四段式 (`email----pwd----client----rt`)、JSONL 及 CSV 多格式混贴；支持「覆盖更新 RT」、「跳过重复」、「合并标签」去重策略并提供前 5 条实时解析预览；
@@ -107,6 +102,12 @@
 ## ☁️ Cloudflare 线上部署指南 (含 D1 数据库配置)
 
 由于本项目支持**多用户权限隔离**与**服务端凭证自动持久化**，部署时需使用 Cloudflare 免费的 D1 数据库（每天提供 500 万次读取与 10 万次写入免费额度）。
+
+### Outlook 个人邮箱 OAuth 配置
+
+在 Microsoft Entra 应用注册中，将支持的账户类型配置为包含个人 Microsoft 账户，并使用该注册签发/授权的 Refresh Token。将注册的 **Application (client) ID** 配置为 Cloudflare Worker/Pages 的环境变量 `OUTLOOK_CLIENT_ID`（变量名区分大小写，Client ID 不是 Client Secret）。使用 Wrangler 部署时可在 `wrangler.jsonc` 的 `vars` 中设置；Cloudflare Dashboard 部署则在 Worker/Pages 的 Settings → Variables and Secrets 中添加。导入数据如已包含对应 `client_id`，将优先使用该 ID。
+
+若没有这样的合法应用注册，请先完成注册；不要改用 VS Code 等其他微软应用的 Client ID。已有凭据如绑定到不支持个人账户的应用，需要使用正确应用重新授权后再导入。`AADSTS9002332`、`invalid_client` 会作为应用配置错误返回，不会标记邮箱失效。
 
 ### ⚡ 方式零：点击按钮一键部署到 Cloudflare（最省心，自动创建 D1 数据库）
 

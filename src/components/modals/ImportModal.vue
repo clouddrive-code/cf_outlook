@@ -57,16 +57,12 @@ email----password----client_id----refresh_token
           <!-- 默认 Client ID 设定 -->
           <div>
             <label class="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">默认绑定 Client ID：</label>
-            <select
+            <input
               v-model="selectedClientId"
+              type="text"
+              placeholder="留空使用 Cloudflare OUTLOOK_CLIENT_ID"
               class="w-full p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-md text-zinc-800 dark:text-zinc-200 focus:outline-none"
-            >
-              <option value="9e5f94bc-e8a4-4e73-b8be-63364c29d753">Microsoft Auth Broker (首选公共)</option>
-              <option value="d3590ed6-52b3-4102-aeff-aad2292ab01c">Microsoft Office</option>
-              <option value="27922004-5251-4030-b22d-91ecd9a37ea4">Outlook</option>
-              <option value="000000004FD94165">Outlook Mobile</option>
-              <option value="aebc6443-996d-45c2-90f0-388ff96faa56">VS Code</option>
-            </select>
+            />
           </div>
 
           <!-- 分组标签 -->
@@ -159,7 +155,7 @@ const emit = defineEmits<{
 
 const rawText = ref('');
 const dedupStrategy = ref<'overwrite' | 'skip' | 'merge_tags'>('overwrite');
-const selectedClientId = ref('9e5f94bc-e8a4-4e73-b8be-63364c29d753');
+const selectedClientId = ref('');
 const tagsInput = ref('');
 const isImporting = ref(false);
 const importProgress = ref(0);

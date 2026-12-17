@@ -6,9 +6,25 @@ import fs from 'fs';
 async function run() {
   console.log('🧪 正在执行单元测试...');
   
-  // 1. 测试 deadMarkers
-  console.log('\n--- 1. 测试死号匹配逻辑 ---');
-  await import('./deadMarkers.test.ts');
+  // 1. 测试 OAuth 刷新端点回退与错误分类
+  console.log('\n--- 1. 测试 OAuth 刷新逻辑 ---');
+  const tempOAuthOut = path.resolve('tests/.temp_oauth_test.mjs');
+  try {
+    await esbuild.build({
+      entryPoints: ['tests/deadMarkers.test.ts'],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      outfile: tempOAuthOut,
+      logLevel: 'error',
+    });
+
+    await import('file://' + tempOAuthOut);
+  } finally {
+    if (fs.existsSync(tempOAuthOut)) {
+      try { fs.unlinkSync(tempOAuthOut); } catch {}
+    }
+  }
 
   // 2. 测试 codeParser (通过 esbuild 动态编译，兼容所有 Node 18/20/22/24 版本)
   console.log('\n--- 2. 测试验证码解析引擎 ---');

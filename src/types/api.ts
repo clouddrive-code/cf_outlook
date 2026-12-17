@@ -12,6 +12,8 @@ export interface RefreshTokenResponse {
   client_id?: string;
   error?: string;
   is_dead?: boolean;
+  requires_reauth?: boolean;
+  configuration_error?: boolean;
 }
 
 // 2. 邮件拉取契约
